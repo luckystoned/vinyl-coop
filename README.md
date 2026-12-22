@@ -47,7 +47,7 @@ npx supabase link --project-ref <project-ref>
 npx supabase db push
 ```
 
-`20261222210000_lock_down_public_access.sql` quita el acceso público a las tablas. Requiere que el backend ya esté desplegado con `SUPABASE_SERVICE_ROLE_KEY`; aplicada antes, rompe todas las lecturas y escrituras.
+`20261222205417_lock_down_public_access.sql` quita el acceso público a las tablas. Ya está aplicada en producción. En un proyecto nuevo, el backend tiene que tener `SUPABASE_SERVICE_ROLE_KEY` antes de aplicarla; si no, se rompen todas las lecturas y escrituras.
 
 ## Importar desde Google Sheets
 
