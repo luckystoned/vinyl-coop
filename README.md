@@ -1,128 +1,82 @@
 # Vinyl Coop
 
-Asistente mobile-first y determinista para selección y práctica de mezclas con colecciones de vinilos físicos.
+Asistente mobile-first y determinista para elegir y practicar mezclas con una colección de vinilos físicos. Elegís el track que suena en el deck A y la app rankea qué disco poner después según BPM/pitch, clave Camelot, energía y afinidad de género. Cada transición practicada se guarda con rating y notas, agrupada por sesión.
 
----
+## Arquitectura
 
-## 1. Instalación de dependencias
+| Capa | Qué es |
+| --- | --- |
+| Frontend | React 19 + Vite, PWA. El motor de recomendaciones corre en el cliente (`src/lib`). |
+| API | Funciones serverless en `api/` (Vercel). En local las sirve un middleware de Vite. |
+| Datos | Supabase: tablas `tracks`, `practice_logs`, `login_attempts` y bucket público `covers`. |
+| Importación | Google Sheets, opcional, solo como fuente de importación (`/api/sync-sheets`). |
+| Acceso | Una contraseña compartida (`APP_PASSWORD`) y cookie firmada con vencimiento a 30 días. |
 
-Requisitos previos: Node.js (v18+ recomendado).
+El navegador nunca habla con Supabase: todo pasa por `api/`, que usa la clave `service_role`. Las tablas tienen RLS activo sin políticas, así que la clave pública (anon) no puede leer ni escribir nada.
+
+## Puesta en marcha
+
+Requisitos: Node.js 22+.
 
 ```bash
 npm install
-```
-
----
-
-## 2. Ejecución local
-
-Inicia el entorno de desarrollo local con Vite y los endpoints API emulados:
-
-```bash
+cp .env.example .env
 npm run dev
 ```
 
-La aplicación estará disponible en `http://localhost:5173`. Si las credenciales de Google Sheets no están configuradas, la app iniciará automáticamente en **Modo Demo Local**, utilizando una colección de prueba y permitiendo practicar sin dependencias externas.
+La app queda en `http://localhost:5173`. Sin variables de Supabase arranca en **modo demo** con una colección de prueba y sin guardar nada.
 
----
+## Variables de entorno
 
-## 3. Configuración de variables de entorno
+| Variable | Obligatoria | Uso |
+| --- | --- | --- |
+| `APP_PASSWORD` | En producción | Contraseña de acceso. En local, si falta, es `vinylcoop`. |
+| `SESSION_SECRET` | En producción | Firma de la cookie de sesión. Generar con `openssl rand -hex 32`. |
+| `SUPABASE_URL` | Para persistir | URL del proyecto. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Para persistir | Clave de backend. Nunca exponerla ni usar prefijo `VITE_`. |
+| `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_PRIVATE_KEY` | No | Solo para importar desde Sheets. |
 
-Copia el archivo `.env.example` a `.env.local` o `.env`:
+En producción, si falta `APP_PASSWORD` o `SESSION_SECRET`, el login responde 500 en lugar de caer en un valor por defecto.
 
-```bash
-cp .env.example .env
-```
+## Base de datos
 
-Variables requeridas:
-
-```env
-# ID del spreadsheet existente con las pestañas "Vinyl Inventory" y "Practice_Log"
-GOOGLE_SHEET_ID=1oXiGomNeglmygM6hHFqbpmz28v5JySONhxWppVujjCg
-
-# Credenciales de Service Account de Google Cloud
-GOOGLE_SERVICE_ACCOUNT_EMAIL=tu-cuenta-de-servicio@tu-proyecto.iam.gserviceaccount.com
-GOOGLE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
-
-# Contraseña privada para ingresar a la aplicación (por defecto en local: vinylcoop)
-APP_PASSWORD=tu_clave_secreta
-
-# Secreto para firmar cookies de sesión (HMAC SHA-256)
-SESSION_SECRET=un_secreto_aleatorio_de_al_menos_32_caracteres
-```
-
----
-
-## 4. Crear una Cuenta de Servicio en Google Cloud
-
-1. Ingresa a la [Consola de Google Cloud](https://console.cloud.google.com/).
-2. Crea un proyecto nuevo o selecciona uno existente.
-3. Habilita la **Google Sheets API**:
-   - Ve a *APIs & Services* > *Library*.
-   - Busca "Google Sheets API" y haz clic en **Enable**.
-4. Crea la Service Account:
-   - Ve a *APIs & Services* > *Credentials*.
-   - Haz clic en **Create Credentials** > **Service Account**.
-   - Asigna un nombre (ej. `vinyl-coop-service`) y haz clic en **Done**.
-5. Genera la clave privada:
-   - Haz clic sobre la Service Account creada.
-   - Ve a la pestaña **Keys** > **Add Key** > **Create new key**.
-   - Selecciona formato **JSON** y descarga el archivo.
-   - Del JSON descargado, extrae el `client_email` para `GOOGLE_SERVICE_ACCOUNT_EMAIL` y `private_key` para `GOOGLE_PRIVATE_KEY`.
-
----
-
-## 5. Compartir el Spreadsheet con la Cuenta de Servicio
-
-1. Abre el spreadsheet en Google Sheets:  
-   `https://docs.google.com/spreadsheets/d/1oXiGomNeglmygM6hHFqbpmz28v5JySONhxWppVujjCg/edit`
-2. Haz clic en el botón verde **Compartir** (esquina superior derecha).
-3. Pega la dirección de email de tu Service Account (`tu-cuenta@...iam.gserviceaccount.com`).
-4. asígnale el rol de **Editor**.
-5. Desmarca la opción de notificar por correo y confirma.
-
-*Nota: La aplicación lee la pestaña `Vinyl Inventory` de manera estrictamente no destructiva y solo escribe transiciones en `Practice_Log` mediante inserciones con `valueInputOption: 'RAW'` para proteger los datos.*
-
----
-
-## 6. Despliegue en Vercel
-
-### Opción A: Vercel CLI
+El esquema vive en `supabase/migrations/` y todo cambio se hace con una migración nueva:
 
 ```bash
-npx vercel
+npx supabase link --project-ref <project-ref>
+npx supabase db push
 ```
 
-### Opción B: Vercel Dashboard (Git)
+`20261222210000_lock_down_public_access.sql` quita el acceso público a las tablas. Requiere que el backend ya esté desplegado con `SUPABASE_SERVICE_ROLE_KEY`; aplicada antes, rompe todas las lecturas y escrituras.
 
-1. Conecta el repositorio de GitHub en Vercel.
-2. Vercel detectará automáticamente el framework **Vite**.
-3. En la sección **Environment Variables**, agrega:
-   - `GOOGLE_SHEET_ID`
-   - `GOOGLE_SERVICE_ACCOUNT_EMAIL`
-   - `GOOGLE_PRIVATE_KEY` (recuerda mantener los saltos de línea `\n` o pegar la clave completa)
-   - `APP_PASSWORD`
-   - `SESSION_SECRET`
-4. Haz clic en **Deploy**.
+## Importar desde Google Sheets
 
----
+El botón "Sincronizar desde Sheets" del catálogo lee la pestaña `Vinyl Inventory`. Supabase es la fuente de verdad, así que la importación:
 
-## 7. Ejecución de pruebas
+- agrega los tracks que todavía no existen;
+- completa campos que están vacíos en la base;
+- nunca sobrescribe un valor ya guardado (ediciones y carátulas hechas en la app se conservan).
 
-Ejecuta el conjunto completo de pruebas unitarias y de integración:
+Para configurarlo hay que crear una Service Account en Google Cloud con la Google Sheets API habilitada, compartirle la planilla y copiar su `client_email` y `private_key` a las variables de entorno. No guardes el JSON de la clave dentro del repo.
+
+## Carátulas
+
+Se suben por `/api/upload-cover`: JPG, PNG o WebP de hasta 3 MB, con el tipo verificado por contenido. Al borrar un track o cambiarle la carátula, el archivo anterior se elimina del bucket si ningún otro track lo usa.
+
+## Pruebas
 
 ```bash
-npm test
+npm test                  # unitarias, no tocan servicios externos
+npm run test:integration  # contra Supabase y Sheets reales (usa .env)
+npm run build             # chequeo de tipos + bundle de producción
 ```
 
-Para ejecutar con interfaz interactiva:
+GitHub Actions corre `npm test` y `npm run build` en cada push a `main` y en cada pull request.
 
-```bash
-npx vitest
-```
+## Despliegue en Vercel
 
-Para verificar compilación TypeScript estricta y empaquetado de producción:
+Conectar el repo (framework Vite, detectado solo) y cargar las variables de entorno de la tabla de arriba en el proyecto. Las funciones de `api/` se despliegan como Vercel Functions.
 
-```bash
-npm run build
-```
+## Scripts
+
+- `scripts/generate-icons.py`: regenera `public/icon-192.png` y `public/icon-512.png` (solo stdlib de Python). Ejecutar desde la raíz del repo.

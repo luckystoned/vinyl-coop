@@ -68,15 +68,22 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // NetworkFirst: intenta red, cachea como fallback (ideal para app con datos de Supabase)
         runtimeCaching: [
           {
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
+            // Only the read endpoints the app needs to open offline. They are
+            // NetworkFirst, so the cache is just a fallback when there is no
+            // connection; the app clears it on logout and on a 401.
+            urlPattern: ({ url, request }) =>
+              request.method === 'GET' &&
+              ['/api/auth-status', '/api/tracks', '/api/sessions'].includes(url.pathname),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'api-cache',
-              networkTimeoutSeconds: 5,
-              expiration: { maxEntries: 20, maxAgeSeconds: 60 * 60 * 24 }, // 24h
+              // Long enough for a serverless cold start; a shorter timeout made
+              // the app silently show stale data on slow responses.
+              networkTimeoutSeconds: 10,
+              cacheableResponse: { statuses: [200] },
+              expiration: { maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 }, // 24h
             },
           },
         ],

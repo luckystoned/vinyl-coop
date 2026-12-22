@@ -1,9 +1,16 @@
 // tests/supabase-integration.test.ts
 import { describe, it, expect } from 'vitest';
-import { getInventory, getPracticeSessions, appendPracticeLog, isSupabaseConfigured } from '../api/_lib/supabase';
+import {
+  getInventory,
+  getPracticeSessions,
+  appendPracticeLog,
+  isSupabaseConfigured,
+  getSupabaseClient,
+} from '../api/_lib/supabase';
 import type { TransitionLog } from '../src/types/practice';
 
-describe('Supabase Integration Verification', () => {
+// Reads and writes the real database: only runs with `npm run test:integration`
+describe.skipIf(process.env.RUN_INTEGRATION !== '1')('Supabase Integration Verification', () => {
   it('confirms Supabase is configured and connects successfully', async () => {
     expect(isSupabaseConfigured()).toBe(true);
 
@@ -46,14 +53,28 @@ describe('Supabase Integration Verification', () => {
       recommendation_reasons: 'Test reason',
     };
 
-    const saveResult = await appendPracticeLog(testLog);
+    const clientToken = `test_token_${Date.now()}`;
+    const saveResult = await appendPracticeLog(testLog, clientToken);
     expect(saveResult.success).toBe(true);
     expect(saveResult.demoMode).toBe(false);
 
-    // Verify it appears in sessions
-    const { sessions: updatedSessions } = await getPracticeSessions();
-    const foundSession = updatedSessions.find((s) => s.sessionId === 'test_session_supabase');
-    expect(foundSession).toBeDefined();
-    expect(foundSession?.transitionsCount).toBeGreaterThanOrEqual(1);
-  });
+    try {
+      // Same client_token again: the unique index must reject it
+      const duplicate = await appendPracticeLog(
+        { ...testLog, transition_id: `${testLog.transition_id}_dup` },
+        clientToken
+      );
+      expect(duplicate.duplicate).toBe(true);
+      expect(duplicate.existingId).toBe(testLog.transition_id);
+
+      // Verify it appears in sessions
+      const { sessions: updatedSessions } = await getPracticeSessions();
+      const foundSession = updatedSessions.find((s) => s.sessionId === 'test_session_supabase');
+      expect(foundSession).toBeDefined();
+      expect(foundSession?.transitionsCount).toBeGreaterThanOrEqual(1);
+    } finally {
+      // Leave no test rows behind in the real history
+      await getSupabaseClient().from('practice_logs').delete().eq('transition_id', testLog.transition_id);
+    }
+  }, 25000);
 });

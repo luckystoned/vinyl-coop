@@ -4,7 +4,7 @@ import loginHandler from '../api/login';
 import tracksHandler from '../api/tracks';
 import sessionsHandler from '../api/sessions';
 import transitionsHandler from '../api/transitions';
-import { signSession } from '../api/_lib/auth';
+import { createSessionToken } from '../api/_lib/auth';
 import { groupTransitionsIntoSessions } from '../api/_lib/sheets';
 import { TransitionLog } from '../src/types/practice';
 
@@ -61,6 +61,13 @@ describe('API Endpoints, Security & Session Logic', () => {
     process.env.APP_PASSWORD = 'test-secret-password';
     process.env.SESSION_SECRET = 'test-session-secret-key-for-tests';
     process.env.MOCK_SHEETS = 'true';
+    // Unit tests must never touch the real database: without these the API
+    // runs in demo mode (no Supabase client is created).
+    delete process.env.SUPABASE_URL;
+    delete process.env.VITE_SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_ANON_KEY;
+    delete process.env.VITE_SUPABASE_ANON_KEY;
   });
 
   // Mandatory Test 15: Protection of endpoints without authenticated session
@@ -114,7 +121,7 @@ describe('API Endpoints, Security & Session Logic', () => {
 
   // Mandatory Test 14: Duplicate transition prevention by double submit
   it('prevents duplicate transitions with the same idempotency token', async () => {
-    const signedToken = signSession('user_1');
+    const signedToken = createSessionToken();
     const authCookie = `vc_session=${signedToken}`;
 
     const payload = {

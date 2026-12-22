@@ -8,13 +8,20 @@ import { MixerPage } from './pages/MixerPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { CatalogPage } from './pages/CatalogPage';
 import { LoginPage } from './pages/LoginPage';
-import { Loader2 } from 'lucide-react';
+import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
+
+/** Drops API responses cached by the service worker (they belong to a session). */
+async function clearApiCache(): Promise<void> {
+  if (typeof caches === 'undefined') return;
+  await caches.delete('api-cache').catch(() => {});
+}
 
 export function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
   const [demoMode, setDemoMode] = useState<boolean>(false);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [isLoadingTracks, setIsLoadingTracks] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [currentTab, setCurrentTab] = useState<'mixer' | 'catalog' | 'history'>('mixer');
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
@@ -49,6 +56,7 @@ export function App() {
 
   const loadInventory = async (forceRefresh: boolean = false) => {
     setIsLoadingTracks(true);
+    setLoadError(null);
     try {
       const res = await api.fetchTracks(forceRefresh);
       setTracks(res.tracks || []);
@@ -58,8 +66,15 @@ export function App() {
       if (!currentTrack && res.tracks && res.tracks.length > 0) {
         setCurrentTrack(res.tracks[0]);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load inventory:', err);
+      if (err?.status === 401) {
+        // Session expired or was revoked: back to login instead of an empty app
+        await clearApiCache();
+        setIsAuthenticated(false);
+        return;
+      }
+      setLoadError(err?.message || 'No se pudo cargar la colección.');
     } finally {
       setIsLoadingTracks(false);
     }
@@ -73,6 +88,9 @@ export function App() {
 
   const handleLogout = async () => {
     await api.logout().catch(() => {});
+    await clearApiCache();
+    setTracks([]);
+    setCurrentTrack(null);
     setIsAuthenticated(false);
   };
 
@@ -129,6 +147,40 @@ export function App() {
         onLogout={handleLogout}
         transitionsInSession={transitionsInSession}
       />
+
+      {loadError && (
+        <div className="demo-banner" role="alert" style={{ justifyContent: 'space-between', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertTriangle size={16} />
+            <span>
+              <strong>No se pudo cargar la colección:</strong> {loadError}
+              {tracks.length > 0 ? ' Se muestran los últimos datos cargados.' : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => loadInventory(true)}
+            disabled={isLoadingTracks}
+            style={{
+              background: 'none',
+              border: '1px solid currentColor',
+              borderRadius: 'var(--radius-md)',
+              color: 'inherit',
+              padding: '4px 10px',
+              fontSize: '0.8rem',
+              fontWeight: 600,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <RefreshCw size={13} className={isLoadingTracks ? 'spin' : undefined} />
+            Reintentar
+          </button>
+        </div>
+      )}
 
       {currentTab === 'mixer' ? (
         <MixerPage

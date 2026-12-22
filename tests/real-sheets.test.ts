@@ -7,7 +7,8 @@ import { ensureEnvLoaded } from '../api/_lib/env';
 
 ensureEnvLoaded();
 
-describe.skipIf(!isGoogleSheetsConfigured())('Real Google Sheets Integration Verification', () => {
+// Hits the real spreadsheet: only runs with `npm run test:integration`
+describe.skipIf(process.env.RUN_INTEGRATION !== '1' || !isGoogleSheetsConfigured())('Real Google Sheets Integration Verification', () => {
   it('verifies credentials and connection to Google Sheets', async () => {
     const isConfigured = isGoogleSheetsConfigured();
     console.log('Is Google Sheets configured:', isConfigured);

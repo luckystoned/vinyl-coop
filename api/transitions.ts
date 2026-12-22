@@ -1,7 +1,7 @@
 // api/transitions.ts
 import { isRequestAuthenticated } from './_lib/auth.js';
 import { appendPracticeLog } from './_lib/supabase.js';
-import { checkAndStoreToken } from './_lib/idempotency.js';
+import { findStoredToken, storeToken } from './_lib/idempotency.js';
 import { parseJsonBody, sendJson } from './_lib/http.js';
 import type { TransitionLog, CreateTransitionPayload } from '../src/types/practice';
 
@@ -19,23 +19,39 @@ export default async function handler(req: any, res: any) {
   const payload: CreateTransitionPayload = await parseJsonBody(req);
 
   // Validate required fields
-  if (!payload.session_id || !payload.source_track_id || !payload.target_track_id) {
+  const isId = (v: unknown) => typeof v === 'string' && v.trim().length > 0 && v.length <= 300;
+  if (!isId(payload.session_id) || !isId(payload.source_track_id) || !isId(payload.target_track_id)) {
     return sendJson(res, 400, { error: 'Faltan campos obligatorios de la transición' });
   }
 
-  const clientToken = payload.client_token || `${payload.session_id}_${payload.source_track_id}_${payload.target_track_id}_${payload.used_pitch_pct}`;
+  const pitchFields = [payload.suggested_pitch_pct, payload.used_pitch_pct, payload.pitch_bend_pct];
+  if (pitchFields.some(v => typeof v === 'number' && (!Number.isFinite(v) || Math.abs(v) > 100))) {
+    return sendJson(res, 400, { error: 'Los valores de pitch deben estar entre -100% y 100%.' });
+  }
+  if (typeof payload.notes === 'string' && payload.notes.length > 2000) {
+    return sendJson(res, 400, { error: 'Las notas superan los 2000 caracteres.' });
+  }
+
+  const rawToken =
+    typeof payload.client_token === 'string' && payload.client_token.trim()
+      ? payload.client_token.trim()
+      : `${payload.session_id}_${payload.source_track_id}_${payload.target_track_id}_${payload.used_pitch_pct}`;
+  const clientToken = rawToken.slice(0, 500);
 
   // Generate unique server transition_id
   const transitionId = `tr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
-  // Duplicate prevention check
-  const idempotency = checkAndStoreToken(clientToken, transitionId);
-  if (idempotency.duplicate) {
-    return sendJson(res, 409, {
+  const duplicateResponse = (existingId?: string) =>
+    sendJson(res, 409, {
       error: 'Esta transición ya fue registrada previamente.',
       duplicate: true,
-      existingId: idempotency.existingId,
+      existingId,
     });
+
+  // Fast path for double submits on a warm instance (and for demo mode)
+  const alreadySeen = findStoredToken(clientToken);
+  if (alreadySeen) {
+    return duplicateResponse(alreadySeen.transitionId);
   }
 
   // Server generated timestamp
@@ -67,11 +83,18 @@ export default async function handler(req: any, res: any) {
   };
 
   try {
-    const { success, demoMode } = await appendPracticeLog(transitionLog);
+    // The unique index on client_token is the real duplicate guard
+    const result = await appendPracticeLog(transitionLog, clientToken);
+    if (result.duplicate) {
+      if (result.existingId) storeToken(clientToken, result.existingId);
+      return duplicateResponse(result.existingId);
+    }
+
+    storeToken(clientToken, transitionId);
     return sendJson(res, 201, {
-      success,
+      success: result.success,
       transition: transitionLog,
-      demoMode,
+      demoMode: result.demoMode,
     });
   } catch (error: any) {
     console.error('API /api/transitions write error:', error);

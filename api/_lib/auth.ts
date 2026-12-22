@@ -1,77 +1,188 @@
 // api/_lib/auth.ts
 import crypto from 'node:crypto';
 import { ensureEnvLoaded } from './env.js';
+import { getSupabaseClient, isServiceRoleConfigured } from './supabase.js';
 
 ensureEnvLoaded();
 
 const SESSION_COOKIE_NAME = 'vc_session';
 const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
 
-// Simple in-memory rate limiter for login attempts
-const failedAttempts: Record<string, { count: number; lockedUntil: number }> = {};
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCK_MS = 60 * 1000; // lock for 60s after 5 failed attempts
+const ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // failures older than this are forgotten
 
-export function checkRateLimit(ip: string): { allowed: boolean; remainingSec?: number } {
+const DEV_SESSION_SECRET = 'default-dev-vinyl-coop-session-secret-key-32b';
+const DEV_APP_PASSWORD = 'vinylcoop';
+
+export class ServerMisconfiguredError extends Error {}
+
+function isProduction(): boolean {
+  return process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+}
+
+/**
+ * Secrets have dev-only fallbacks. In production a missing secret is a hard
+ * error: a well-known default would let anyone forge sessions or log in.
+ */
+function getSecret(): string {
+  const secret = process.env.SESSION_SECRET?.trim();
+  if (secret) return secret;
+  if (isProduction()) {
+    throw new ServerMisconfiguredError('SESSION_SECRET no está configurado.');
+  }
+  return DEV_SESSION_SECRET;
+}
+
+export function getAppPassword(): string {
+  const password = process.env.APP_PASSWORD?.trim();
+  if (password) return password;
+  if (isProduction()) {
+    throw new ServerMisconfiguredError('APP_PASSWORD no está configurado.');
+  }
+  return DEV_APP_PASSWORD;
+}
+
+/** Constant-time string comparison. */
+export function safeEqual(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+// ---------------------------------------------------------------------------
+// Login rate limiting
+// Stored in Supabase (table login_attempts) so it holds across serverless
+// instances. Falls back to process memory when the service role key is not
+// available (local dev, demo mode) or the database call fails.
+// ---------------------------------------------------------------------------
+
+interface AttemptRecord {
+  count: number;
+  lockedUntil: number;
+  updatedAt: number;
+}
+
+const memoryAttempts: Record<string, AttemptRecord> = {};
+
+async function readAttempt(ip: string): Promise<AttemptRecord | null> {
+  if (isServiceRoleConfigured()) {
+    try {
+      const { data, error } = await getSupabaseClient()
+        .from('login_attempts')
+        .select('failed_count, locked_until, updated_at')
+        .eq('ip', ip)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) return null;
+      return {
+        count: data.failed_count,
+        lockedUntil: data.locked_until ? new Date(data.locked_until).getTime() : 0,
+        updatedAt: new Date(data.updated_at).getTime(),
+      };
+    } catch (err) {
+      console.error('Rate limit read failed, using memory fallback:', err);
+    }
+  }
+  return memoryAttempts[ip] || null;
+}
+
+async function writeAttempt(ip: string, record: AttemptRecord | null): Promise<void> {
+  if (record) memoryAttempts[ip] = record;
+  else delete memoryAttempts[ip];
+
+  if (!isServiceRoleConfigured()) return;
+  try {
+    const table = getSupabaseClient().from('login_attempts');
+    const { error } = record
+      ? await table.upsert({
+          ip,
+          failed_count: record.count,
+          locked_until: record.lockedUntil ? new Date(record.lockedUntil).toISOString() : null,
+          updated_at: new Date(record.updatedAt).toISOString(),
+        })
+      : await table.delete().eq('ip', ip);
+    if (error) throw error;
+  } catch (err) {
+    console.error('Rate limit write failed, kept in memory only:', err);
+  }
+}
+
+export async function checkRateLimit(ip: string): Promise<{ allowed: boolean; remainingSec?: number }> {
   const now = Date.now();
-  const record = failedAttempts[ip];
-  if (!record) return { allowed: true };
-
-  if (record.lockedUntil > now) {
-    const remainingSec = Math.ceil((record.lockedUntil - now) / 1000);
-    return { allowed: false, remainingSec };
+  const record = await readAttempt(ip);
+  if (record && record.lockedUntil > now) {
+    return { allowed: false, remainingSec: Math.ceil((record.lockedUntil - now) / 1000) };
   }
-
-  // Lock expired
-  if (record.lockedUntil <= now && record.count >= 5) {
-    delete failedAttempts[ip];
-  }
-
   return { allowed: true };
 }
 
-export function recordLoginFailure(ip: string): void {
+export async function recordLoginFailure(ip: string): Promise<void> {
   const now = Date.now();
-  const record = failedAttempts[ip] || { count: 0, lockedUntil: 0 };
-  record.count += 1;
-  if (record.count >= 5) {
-    record.lockedUntil = now + 60 * 1000; // Lock for 60 seconds after 5 failed attempts
-  }
-  failedAttempts[ip] = record;
+  const previous = await readAttempt(ip);
+  // Start over if the last lock already expired or the failures are stale
+  const stale =
+    !previous ||
+    now - previous.updatedAt > ATTEMPT_WINDOW_MS ||
+    (previous.lockedUntil > 0 && previous.lockedUntil <= now);
+
+  const count = (stale ? 0 : previous!.count) + 1;
+  await writeAttempt(ip, {
+    count,
+    lockedUntil: count >= MAX_FAILED_ATTEMPTS ? now + LOCK_MS : 0,
+    updatedAt: now,
+  });
 }
 
-export function recordLoginSuccess(ip: string): void {
-  delete failedAttempts[ip];
+export async function recordLoginSuccess(ip: string): Promise<void> {
+  await writeAttempt(ip, null);
 }
 
-function getSecret(): string {
-  return process.env.SESSION_SECRET || 'default-dev-vinyl-coop-session-secret-key-32b';
-}
+// ---------------------------------------------------------------------------
+// Session tokens: "auth_<issuedAtMs>.<hmac>"
+// ---------------------------------------------------------------------------
 
 /**
  * Signs a session string with HMAC SHA-256.
  */
 export function signSession(payload: string): string {
-  const secret = getSecret();
-  const hmac = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  const hmac = crypto.createHmac('sha256', getSecret()).update(payload).digest('hex');
   return `${payload}.${hmac}`;
 }
 
+export function createSessionToken(issuedAtMs: number = Date.now()): string {
+  return signSession(`auth_${issuedAtMs}`);
+}
+
 /**
- * Verifies a signed session string.
+ * Verifies signature AND age. The cookie's Max-Age is only a hint to the
+ * browser; the server must reject old tokens itself.
  */
-export function verifySessionToken(token: string): boolean {
+export function verifySessionToken(token: string, nowMs: number = Date.now()): boolean {
   if (!token || !token.includes('.')) return false;
   const lastDot = token.lastIndexOf('.');
   const payload = token.substring(0, lastDot);
   const signature = token.substring(lastDot + 1);
 
-  const secret = getSecret();
-  const expectedHmac = crypto.createHmac('sha256', secret).update(payload).digest('hex');
-
+  let expectedHmac: string;
   try {
-    return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedHmac));
+    expectedHmac = crypto.createHmac('sha256', getSecret()).update(payload).digest('hex');
   } catch {
+    return false; // misconfigured server: nobody is authenticated
+  }
+
+  const sigBuf = Buffer.from(signature);
+  const expBuf = Buffer.from(expectedHmac);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
     return false;
   }
+
+  const match = /^auth_(\d+)$/.exec(payload);
+  if (!match) return false;
+  const issuedAt = Number(match[1]);
+  const ageMs = nowMs - issuedAt;
+  // Small allowance for clock skew on tokens "from the future"
+  return ageMs >= -60 * 1000 && ageMs <= SESSION_MAX_AGE_SEC * 1000;
 }
 
 /**
@@ -88,9 +199,8 @@ export function isRequestAuthenticated(cookieHeader: string | undefined): boolea
 }
 
 export function createSessionCookie(): string {
-  const payload = `auth_${Date.now()}`;
-  const signed = signSession(payload);
-  const isProd = process.env.NODE_ENV === 'production';
+  const signed = createSessionToken();
+  const isProd = isProduction();
 
   const parts = [
     `${SESSION_COOKIE_NAME}=${signed}`,
@@ -108,7 +218,7 @@ export function createSessionCookie(): string {
 }
 
 export function createLogoutCookie(): string {
-  const isProd = process.env.NODE_ENV === 'production';
+  const isProd = isProduction();
   const parts = [
     `${SESSION_COOKIE_NAME}=`,
     'Path=/',

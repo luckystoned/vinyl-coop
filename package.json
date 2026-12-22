@@ -6,7 +6,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:integration": "RUN_INTEGRATION=1 vitest run tests/supabase-integration.test.ts tests/real-sheets.test.ts"
   },
   "engines": {
     "node": ">=20.x"

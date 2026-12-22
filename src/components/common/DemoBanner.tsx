@@ -14,7 +14,7 @@ export const DemoBanner: React.FC<DemoBannerProps> = ({ demoMode }) => {
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
         <AlertTriangle size={16} />
         <span>
-          <strong>Modo Demo Local:</strong> Usando inventario simulado. Las credenciales de Google Sheets no están configuradas.
+          <strong>Modo Demo Local:</strong> Usando inventario simulado. Las credenciales de Supabase no están configuradas.
         </span>
       </div>
     </div>

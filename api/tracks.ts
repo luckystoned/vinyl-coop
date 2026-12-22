@@ -2,7 +2,7 @@
 import { isRequestAuthenticated } from './_lib/auth.js';
 import { getInventory, saveTrack, deleteTrack } from './_lib/supabase.js';
 import { parseJsonBody, sendJson } from './_lib/http.js';
-import type { Track } from '../src/types/track';
+import { validateTrackInput } from './_lib/validation.js';
 
 export default async function handler(req: any, res: any) {
   // Session verification
@@ -31,12 +31,12 @@ export default async function handler(req: any, res: any) {
 
   if (req.method === 'POST' || req.method === 'PUT') {
     try {
-      const track: Track = await parseJsonBody(req);
-      if (!track.id || !track.artist || !track.track) {
-        return sendJson(res, 400, { error: 'Faltan campos obligatorios (id, artist, track).' });
+      const validation = validateTrackInput(await parseJsonBody(req));
+      if (!validation.ok) {
+        return sendJson(res, 400, { error: validation.error });
       }
 
-      const result = await saveTrack(track);
+      const result = await saveTrack(validation.value);
       return sendJson(res, 200, result);
     } catch (error: any) {
       console.error('API /api/tracks POST/PUT error:', error);
@@ -48,7 +48,7 @@ export default async function handler(req: any, res: any) {
     try {
       const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
       const id = url.searchParams.get('id');
-      if (!id) {
+      if (!id || id.length > 300) {
         return sendJson(res, 400, { error: 'Falta el id del track a eliminar' });
       }
 

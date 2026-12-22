@@ -13,14 +13,17 @@ interface HistoryPageProps {
 export const HistoryPage: React.FC<HistoryPageProps> = ({ tracks, onResumeSession }) => {
   const [sessions, setSessions] = useState<PracticeSession[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const loadSessions = async () => {
     setIsLoading(true);
+    setError(null);
     try {
       const res = await api.fetchSessions();
       setSessions(res.sessions || []);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error loading practice sessions:', err);
+      setError(err?.message || 'No se pudo cargar el historial.');
     } finally {
       setIsLoading(false);
     }
@@ -41,6 +44,21 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ tracks, onResumeSessio
 
   return (
     <main className="main-content">
+      {error && (
+        <div
+          role="alert"
+          style={{
+            padding: '10px 14px',
+            marginBottom: '8px',
+            border: '1px solid var(--color-amber, #ffb300)',
+            borderRadius: 'var(--radius-md)',
+            color: 'var(--color-amber, #ffb300)',
+            fontSize: '0.85rem',
+          }}
+        >
+          <strong>No se pudo cargar el historial:</strong> {error} Usa el botón de actualizar para reintentar.
+        </div>
+      )}
       <SessionList
         sessions={sessions}
         onResumeSession={handleResumeSession}
